@@ -19,7 +19,7 @@ jobs:
       - name: Build and test clipboard integration
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug testDebugUnitTest --tests 'org.kde.kdeconnect.plugins.clipboard.*' --console=plain
+          ./gradlew assembleDebug testDebugUnitTest --tests 'org.kde.kdeconnect.plugins.clipboard.*' --tests 'org.kde.kdeconnect.plugins.mprisreceiver.*' --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: kdeconnect-lsposed-debug

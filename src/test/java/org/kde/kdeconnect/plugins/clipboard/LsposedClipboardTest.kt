@@ -13,10 +13,14 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import android.net.Network
+import android.os.PowerManager
+import org.kde.kdeconnect.plugins.clipboard.lsposed.ClipboardKeepAlive
 import org.kde.kdeconnect.plugins.clipboard.lsposed.LsposedClipboardContract
 import org.kde.kdeconnect.plugins.clipboard.lsposed.LsposedClipboardProvider
 import org.kde.kdeconnect.plugins.clipboard.lsposed.LsposedClipboardSettings
 import org.robolectric.shadows.ShadowBinder
+import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -130,6 +134,40 @@ class LsposedClipboardTest {
         } finally {
             ShadowBinder.reset()
             LsposedClipboardSettings.preferences(ctx).edit().clear().apply()
+        }
+    }
+
+    @Test fun keepAliveDoesNotHoldPermanentIdleWakeLock() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = LsposedClipboardSettings.preferences(ctx)
+        ClipboardKeepAlive.releasePulseLock()
+        ShadowPowerManager.reset()
+        prefs.edit()
+            .putBoolean(LsposedClipboardSettings.KEY_ENABLED, true)
+            .putBoolean(LsposedClipboardSettings.KEY_KEEP_ALIVE, true)
+            .apply()
+        val keepAlive = ClipboardKeepAlive(ctx)
+        try {
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull("Idle keep-alive must not acquire a permanent CPU wake lock", ShadowPowerManager.getLatestWakeLock())
+
+            ClipboardKeepAlive.pulse(ctx, ClipboardKeepAlive.CLIPBOARD_PULSE_MS)
+            val lock = ShadowPowerManager.getLatestWakeLock()
+            assertNotNull("Event-driven pulse should acquire a short bounded wake lock", lock)
+            assertTrue(lock!!.isHeld)
+
+            keepAlive.close()
+            assertFalse("Closing keep-alive must release any active pulse wake lock", lock.isHeld)
+
+            // When user disables keep-alive, pulse must not acquire any wake lock
+            ShadowPowerManager.reset()
+            prefs.edit().putBoolean(LsposedClipboardSettings.KEY_KEEP_ALIVE, false).apply()
+            ClipboardKeepAlive.pulse(ctx, ClipboardKeepAlive.CLIPBOARD_PULSE_MS)
+            assertNull(ShadowPowerManager.getLatestWakeLock())
+        } finally {
+            keepAlive.close()
+            ClipboardKeepAlive.releasePulseLock()
+            prefs.edit().clear().apply()
         }
     }
 }

@@ -49,8 +49,8 @@ android {
         applicationId = "org.kde.kdeconnect_tp.lsposed"
         minSdk = 34
         targetSdk = 37
-        versionCode = 1370205
-        versionName = "1.37.2-lsposed.5"
+        versionCode = 1370206
+        versionName = "1.37.2-lsposed.6"
         buildConfigField("String", "LSPOSED_SIGNER_SHA256", "\"\"")
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }

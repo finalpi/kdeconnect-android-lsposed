@@ -84,7 +84,7 @@ class MprisReceiverPlugin : Plugin() {
         }
 
         if (np.getBoolean("requestNowPlaying", false)) {
-            sendMetadata(player)
+            sendMetadata(player, forceRefresh = true)
             return true
         }
 
@@ -97,7 +97,7 @@ class MprisReceiverPlugin : Plugin() {
             val volume = np.getInt("setVolume", 100)
             player.volume = volume
             // Setting volume doesn't seem to always trigger the callback
-            sendMetadata(player)
+            sendMetadata(player, forceRefresh = true)
         }
 
         if (np.has("action")) {
@@ -136,7 +136,7 @@ class MprisReceiverPlugin : Plugin() {
         if (controller.getPackageName() == context.packageName) return
 
         val playerName = appNameLookup(context, controller.getPackageName())
-        val player = MprisReceiverPlayer(controller, playerName, ::sendMetadata)
+        val player = MprisReceiverPlayer(controller, playerName) { sendMetadata(it) }
         // Release the player we replace, if any, so its callback doesn't stay registered
         players.put(player.name, player)?.release()
     }
@@ -177,23 +177,9 @@ class MprisReceiverPlugin : Plugin() {
         device.sendPacket(np)
     }
 
-    private fun sendMetadata(player: MprisReceiverPlayer) {
+    private fun sendMetadata(player: MprisReceiverPlayer, forceRefresh: Boolean = false) {
         val np = NetworkPacket(PACKET_TYPE_MPRIS)
-        np["player"] = player.name
-        np["title"] = player.title
-        np["artist"] = player.artist
-        np["nowPlaying"] = player.title // GSConnect 50 (so, Ubuntu 22.04) needs this
-        np["album"] = player.album
-        np["isPlaying"] = player.isPlaying()
-        np["pos"] = player.position
-        np["length"] = player.length
-        np["canPlay"] = player.canPlay()
-        np["canPause"] = player.canPause()
-        np["canGoPrevious"] = player.canGoPrevious()
-        np["canGoNext"] = player.canGoNext()
-        np["canSeek"] = player.canSeek()
-        np["volume"] = player.volume
-        np["albumArtUrl"] = player.art?.url ?: ""
+        player.fillMetadataPacket(np, forceRefresh = forceRefresh)
         device.sendPacket(np)
     }
 

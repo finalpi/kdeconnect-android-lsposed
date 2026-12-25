@@ -18,6 +18,7 @@ import org.kde.kdeconnect.helpers.FilesHelper
 import org.kde.kdeconnect.plugins.Plugin
 import org.kde.kdeconnect.plugins.share.SharePlugin
 import org.kde.kdeconnect.plugins.clipboard.ClipboardPlugin
+import org.kde.kdeconnect.plugins.clipboard.lsposed.ClipboardKeepAlive
 
 /** Watches newly published screenshots only; never captures the display or scans image contents. */
 class ScreenshotSync(private val context: Context) : SharedPreferences.OnSharedPreferenceChangeListener {
@@ -31,6 +32,8 @@ class ScreenshotSync(private val context: Context) : SharedPreferences.OnSharedP
     private val scan = Runnable { scanNewImages() }
     private val observer = object : ContentObserver(worker) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
+            val path = uri?.path
+            if (path != null && (path.contains("/audio/") || path.contains("/video/") || path.contains("/downloads/"))) return
             worker.removeCallbacks(scan); worker.postDelayed(scan, 400)
         }
     }
@@ -106,6 +109,7 @@ class ScreenshotSync(private val context: Context) : SharedPreferences.OnSharedP
                 it.deviceInfo.incomingCapabilities?.contains(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE) == true
         }
         if (devices.isEmpty()) { status("clipboard_peers_offline"); return }
+        ClipboardKeepAlive.pulse(context, ClipboardKeepAlive.SCREENSHOT_PULSE_MS)
         for (device in devices) sendTo(device, uri, filename)
     }
     private fun sendTo(device: Device, uri: Uri, filename: String) {

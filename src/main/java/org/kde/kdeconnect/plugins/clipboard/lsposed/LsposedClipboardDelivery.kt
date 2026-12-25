@@ -15,6 +15,7 @@ object LsposedClipboardDelivery {
         if (!LsposedClipboardSettings.isEnabled(context) || !LsposedClipboardContract.acceptsEvent(event,
                 Process.myUid() / 100000, prefs.getLong("lsposed_enabled_at", Long.MAX_VALUE))) return false
         val copy = Bundle(event!!)
+        ClipboardKeepAlive.pulse(context, ClipboardKeepAlive.CLIPBOARD_PULSE_MS)
         prefs.edit().putLong("lsposed_events_accepted", prefs.getLong("lsposed_events_accepted", 0) + 1)
             .putLong("lsposed_hook_events", copy.getLong("captured_events", prefs.getLong("lsposed_hook_events", 0))).apply()
         Handler(Looper.getMainLooper()).post {

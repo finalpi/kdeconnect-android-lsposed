@@ -21,6 +21,7 @@ import org.kde.kdeconnect.plugins.Plugin
 import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
 import org.kde.kdeconnect.plugins.clipboard.ClipboardListener.ClipboardObserver
 import org.kde.kdeconnect.ui.PluginSettingsFragment
+import org.kde.kdeconnect.plugins.clipboard.lsposed.ClipboardKeepAlive
 import org.kde.kdeconnect.plugins.clipboard.lsposed.LsposedClipboardSettings
 import org.kde.kdeconnect_tp.R
 
@@ -42,10 +43,12 @@ class ClipboardPlugin : Plugin() {
 
     override fun onPacketReceived(np: NetworkPacket): Boolean {
         if (np.type == PACKET_TYPE_CLIPBOARD_FILE) {
+            ClipboardKeepAlive.pulse(context, ClipboardKeepAlive.SCREENSHOT_PULSE_MS)
             return ClipboardImageReceiver.receive(context, np) {
                 device.isPaired && device.getPlugin<ClipboardPlugin>() === this
             }
         }
+        ClipboardKeepAlive.pulse(context, 5_000L)
         val content = np.getString("content")
         when (np.type) {
             (PACKET_TYPE_CLIPBOARD) -> {

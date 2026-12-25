@@ -12,9 +12,12 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Pair
 import androidx.core.net.toUri
+import org.kde.kdeconnect.NetworkPacket
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 
 internal class MprisReceiverPlayer(
     private val controller: MediaController,
@@ -46,33 +49,120 @@ internal class MprisReceiverPlayer(
     var art: AlbumArt? = null
         private set
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var released = false
+    private var emitScheduled = false
+    private var cachedPlaybackState: PlaybackState? = null
+    private var cachedMetadata: MediaMetadata? = null
+    private var cachedVolume: Int? = null
+
+    private var lastNotifiedPlayback: PlaybackSignature? = null
+    private var lastNotifiedMetadata: MetadataSignature? = null
+    private var lastNotifiedVolume: Int? = null
+
+    private val emitRunnable = Runnable {
+        emitScheduled = false
+        if (!released) {
+            onChanged(this@MprisReceiverPlayer)
+        }
+    }
+
+    private fun scheduleChanged() {
+        if (released || emitScheduled) return
+        emitScheduled = true
+        handler.postDelayed(emitRunnable, COALESCE_DELAY_MS)
+    }
+
     private val callback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            onChanged(this@MprisReceiverPlayer)
+            cachedPlaybackState = state
+            val nowMs = SystemClock.elapsedRealtime()
+            val candidate = PlaybackSignature.from(state, nowMs)
+            if (shouldNotifyPlaybackState(lastNotifiedPlayback, candidate)) {
+                scheduleChanged()
+            }
         }
 
         override fun onMetadataChanged(metadata: MediaMetadata?) {
+            cachedMetadata = metadata
             updateArt(metadata)
-            onChanged(this@MprisReceiverPlayer)
+            val candidate = MetadataSignature.from(metadata, art?.url ?: "")
+            if (candidate != lastNotifiedMetadata) {
+                scheduleChanged()
+            }
         }
 
         override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) {
             // Note: not called by all media players
-            onChanged(this@MprisReceiverPlayer)
+            val newVol = computeVolumePercent(info)
+            cachedVolume = newVol
+            if (newVol != lastNotifiedVolume) {
+                scheduleChanged()
+            }
         }
     }
 
     init {
-        val artAndUri: Pair<Bitmap, String>? = getArtAndUri(metadata)
+        val initialMeta = controller.metadata
+        cachedMetadata = initialMeta
+        cachedPlaybackState = controller.playbackState
+        val artAndUri: Pair<Bitmap, String>? = getArtAndUri(initialMeta)
         if (artAndUri != null) {
             val hash = hashBitmap(artAndUri.first)
-            art = AlbumArt(hash, artAndUri.first, makeArtUrl(hash, artAndUri.second), album, artist)
+            art = AlbumArt(hash, artAndUri.first, makeArtUrl(hash, artAndUri.second), extractAlbum(initialMeta), extractArtist(initialMeta))
         }
-        controller.registerCallback(callback, Handler(Looper.getMainLooper()))
+        controller.registerCallback(callback, handler)
     }
 
     fun release() {
+        released = true
+        emitScheduled = false
+        handler.removeCallbacks(emitRunnable)
         controller.unregisterCallback(callback)
+    }
+
+    /**
+     * Populates a metadata [NetworkPacket] with at most a single Binder snapshot per field group,
+     * avoiding redundant per-property Binder IPCs and recording the sent state for throttling.
+     */
+    fun fillMetadataPacket(np: NetworkPacket, forceRefresh: Boolean = false) {
+        val meta = if (forceRefresh) controller.metadata.also { cachedMetadata = it } else (cachedMetadata ?: controller.metadata.also { cachedMetadata = it })
+        val state = if (forceRefresh) controller.playbackState.also { cachedPlaybackState = it } else (cachedPlaybackState ?: controller.playbackState.also { cachedPlaybackState = it })
+        val currentVol = if (forceRefresh || cachedVolume == null) {
+            computeVolumePercent(controller.playbackInfo).also { cachedVolume = it }
+        } else {
+            cachedVolume!!
+        }
+
+        val currentTitle = extractTitle(meta)
+        val currentArtist = extractArtist(meta)
+        val currentAlbum = extractAlbum(meta)
+        val currentLength = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        val currentArtUrl = art?.url ?: ""
+
+        val playbackStateCode = state?.state ?: PlaybackState.STATE_NONE
+        val playbackActions = state?.actions ?: 0L
+        val playing = playbackStateCode == PlaybackState.STATE_PLAYING
+
+        np["player"] = name
+        np["title"] = currentTitle
+        np["artist"] = currentArtist
+        np["nowPlaying"] = currentTitle // GSConnect 50 (so, Ubuntu 22.04) needs this
+        np["album"] = currentAlbum
+        np["isPlaying"] = playing
+        np["pos"] = state?.position ?: 0L
+        np["length"] = currentLength
+        np["canPlay"] = playing || (playbackActions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)) != 0L
+        np["canPause"] = (playbackStateCode == PlaybackState.STATE_PAUSED) || (playbackActions and (PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE)) != 0L
+        np["canGoPrevious"] = (playbackActions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+        np["canGoNext"] = (playbackActions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+        np["canSeek"] = (playbackActions and PlaybackState.ACTION_SEEK_TO) != 0L
+        np["volume"] = currentVol
+        np["albumArtUrl"] = currentArtUrl
+
+        lastNotifiedPlayback = PlaybackSignature.from(state, SystemClock.elapsedRealtime())
+        lastNotifiedMetadata = MetadataSignature(currentTitle, currentArtist, currentAlbum, currentLength, currentArtUrl)
+        lastNotifiedVolume = currentVol
     }
 
     private fun updateArt(metadata: MediaMetadata?) {
@@ -189,15 +279,16 @@ internal class MprisReceiverPlayer(
 
     var volume: Int
         get() {
-            val info = controller.playbackInfo
-            if (info.maxVolume == 0) return 0
-            return 100 * info.currentVolume / info.maxVolume
+            val vol = computeVolumePercent(controller.playbackInfo)
+            cachedVolume = vol
+            return vol
         }
         set(volume) {
             val info = controller.playbackInfo
             // Use rounding for the volume, since most devices don't have a very large range
             val unroundedVolume = info.maxVolume * volume / 100.0 + 0.5
             controller.setVolumeTo(unroundedVolume.toInt(), 0)
+            cachedVolume = volume.coerceIn(0, 100)
         }
 
     var position: Long
@@ -218,7 +309,98 @@ internal class MprisReceiverPlayer(
     val metadata: MediaMetadata?
         get() = controller.metadata
 
+    internal data class PlaybackSignature(
+        val state: Int,
+        val actions: Long,
+        val speed: Float,
+        val position: Long,
+        val timestampMs: Long,
+    ) {
+        companion object {
+            fun from(state: PlaybackState?, nowMs: Long): PlaybackSignature = PlaybackSignature(
+                state = state?.state ?: PlaybackState.STATE_NONE,
+                actions = state?.actions ?: 0L,
+                speed = state?.playbackSpeed ?: 0f,
+                position = state?.position ?: 0L,
+                timestampMs = nowMs,
+            )
+        }
+    }
+
+    internal data class MetadataSignature(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val length: Long,
+        val artUrl: String,
+    ) {
+        companion object {
+            fun from(meta: MediaMetadata?, artUrl: String): MetadataSignature = MetadataSignature(
+                title = extractTitle(meta),
+                artist = extractArtist(meta),
+                album = extractAlbum(meta),
+                length = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
+                artUrl = artUrl,
+            )
+        }
+    }
+
     companion object {
+        internal const val COALESCE_DELAY_MS = 120L
+        internal const val SEEK_DRIFT_THRESHOLD_MS = 2_000L
+
+        /**
+         * Returns true only when playback state, supported actions, speed, or a real seek occurred.
+         * Suppresses high-frequency linear position progress updates emitted by players such as
+         * Flutter audio_service / ExoPlayer (which otherwise trigger dozens of Binder IPCs/sec).
+         */
+        internal fun shouldNotifyPlaybackState(
+            previous: PlaybackSignature?,
+            current: PlaybackSignature,
+        ): Boolean {
+            if (previous == null) return true
+            if (previous.state != current.state ||
+                previous.actions != current.actions ||
+                previous.speed != current.speed
+            ) {
+                return true
+            }
+            val expectedPos = if (current.state == PlaybackState.STATE_PLAYING) {
+                val elapsedMs = (current.timestampMs - previous.timestampMs).coerceAtLeast(0L)
+                val effectiveSpeed = if (previous.speed > 0f) previous.speed else 1f
+                previous.position + (elapsedMs * effectiveSpeed).toLong()
+            } else {
+                previous.position
+            }
+            return abs(current.position - expectedPos) > SEEK_DRIFT_THRESHOLD_MS
+        }
+
+        private fun computeVolumePercent(info: MediaController.PlaybackInfo?): Int {
+            if (info == null || info.maxVolume <= 0) return 0
+            return 100 * info.currentVolume / info.maxVolume
+        }
+
+        private fun extractAlbum(metadata: MediaMetadata?): String {
+            return metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        }
+
+        private fun extractArtist(metadata: MediaMetadata?): String {
+            if (metadata == null) return ""
+            return listOf(
+                metadata.getString(MediaMetadata.METADATA_KEY_ARTIST),
+                metadata.getString(MediaMetadata.METADATA_KEY_AUTHOR),
+                metadata.getString(MediaMetadata.METADATA_KEY_WRITER)
+            ).firstOrNull { !it.isNullOrEmpty() } ?: ""
+        }
+
+        private fun extractTitle(metadata: MediaMetadata?): String {
+            if (metadata == null) return ""
+            return listOf(
+                metadata.getString(MediaMetadata.METADATA_KEY_TITLE),
+                metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ).firstOrNull { !it.isNullOrEmpty() } ?: ""
+        }
+
         private val PREFERRED_BITMAP_ORDER = arrayOf(MediaMetadata.METADATA_KEY_DISPLAY_ICON, MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_ALBUM_ART)
 
         private val PREFERRED_URI_ORDER = arrayOf(
