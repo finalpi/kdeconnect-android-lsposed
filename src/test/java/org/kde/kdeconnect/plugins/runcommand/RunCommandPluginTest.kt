@@ -1,11 +1,12 @@
 package org.kde.kdeconnect.plugins.runcommand
 
-import android.app.Application
 import android.content.Context
-import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -16,35 +17,41 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
+import org.kde.kdeconnect.BackgroundService
 import org.kde.kdeconnect.Device
+import org.kde.kdeconnect.MockContext
 import org.kde.kdeconnect.NetworkPacket
 
-@RunWith(AndroidJUnit4::class)
 class RunCommandPluginTest {
     private lateinit var runCommandPlugin: RunCommandPlugin
     private lateinit var context: Context
     private lateinit var device: Device
+    private val backgroundService = mockk<BackgroundService>(relaxed = true)
     private var packet: NetworkPacket? = null
 
     @Before
     fun setup() {
-        context = ApplicationProvider.getApplicationContext<Application>()
+        context = MockContext.create()
+        mockkStatic(::forceRefreshWidgets)
+        every { forceRefreshWidgets(any()) } returns Unit
+        mockkObject(BackgroundService.Companion)
+        every { BackgroundService.instance } returns backgroundService
         device = mockk {
             every { sendPacket(any()) } answers {
                 val sentPacket = arg<NetworkPacket>(0)
                 packet = sentPacket
             }
-            every { onPluginsChanged() } returns Unit
         }
-        runCommandPlugin = RunCommandPlugin().apply {
-            setContext(context, device)
+        runCommandPlugin = RunCommandPlugin().also {
+            it.setContext(context, device)
         }
     }
 
     @After
     fun cleanup() {
         packet = null // Ensuring we clean up any captured packets
+        unmockkObject(BackgroundService.Companion)
+        unmockkStatic(::forceRefreshWidgets)
     }
 
     // LOCAL -> REMOTE
@@ -101,7 +108,8 @@ class RunCommandPluginTest {
         assertEquals("command2", command2.key)
         assertEquals("Command 2", command2.name)
 
-        verify(exactly = 1) { device.onPluginsChanged() }
+        verify(exactly = 1) { backgroundService.updateForegroundNotification() }
+        verify(exactly = 1) { forceRefreshWidgets(context) }
     }
 
     @Test
@@ -145,7 +153,30 @@ class RunCommandPluginTest {
         val command2 = commandList.single { it.key == "command2" }
         assertEquals("Command 2", command2.name)
 
-        verify { device.onPluginsChanged() }
+        verify(exactly = 2) { backgroundService.updateForegroundNotification() }
+        verify(exactly = 2) { forceRefreshWidgets(context) }
+    }
+
+    @Test
+    fun testReceiveMalformedCommandList() {
+        val initialCommandPacket = NetworkPacket("kdeconnect.runcommand").apply {
+            set("commandList", buildJsonObject {
+                putJsonObject("command1") {
+                    put("name", "Command 1")
+                    put("command", "echo 1")
+                    put("key", "command1")
+                }
+            })
+        }
+        assertTrue(runCommandPlugin.onPacketReceived(initialCommandPacket))
+
+        val malformedPacket = NetworkPacket("kdeconnect.runcommand").apply {
+            set("commandList", "this is not json")
+        }
+        assertTrue(runCommandPlugin.onPacketReceived(malformedPacket))
+
+        assertTrue(runCommandPlugin.commandList.isEmpty())
+        verify(exactly = 2) { forceRefreshWidgets(context) }
     }
 
     @Test
@@ -189,7 +220,11 @@ class RunCommandPluginTest {
             addBasicCommandList(this)
         }
 
+        var valueSeenByCallback: Boolean? = null
+        runCommandPlugin.addCommandsUpdatedCallback { valueSeenByCallback = runCommandPlugin.canAddCommand() }
+
         assertTrue(runCommandPlugin.onPacketReceived(canAddCommandPacket))
+        assertEquals(true, valueSeenByCallback)
         assertTrue(runCommandPlugin.canAddCommand())
 
         val cannotAddCommandPacket = NetworkPacket("kdeconnect.runcommand").apply {
@@ -199,5 +234,12 @@ class RunCommandPluginTest {
 
         assertTrue(runCommandPlugin.onPacketReceived(cannotAddCommandPacket))
         assertFalse(runCommandPlugin.canAddCommand())
+    }
+
+    @Test
+    fun destroyingThePluginUpdatesTheNotification() {
+        runCommandPlugin.onDestroy()
+
+        verify(exactly = 1) { backgroundService.updateForegroundNotification() }
     }
 }

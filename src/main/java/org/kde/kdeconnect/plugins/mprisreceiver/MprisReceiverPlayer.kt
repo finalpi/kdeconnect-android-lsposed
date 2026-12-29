@@ -156,7 +156,11 @@ internal class MprisReceiverPlayer(
         np["canPause"] = (playbackStateCode == PlaybackState.STATE_PAUSED) || (playbackActions and (PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE)) != 0L
         np["canGoPrevious"] = (playbackActions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
         np["canGoNext"] = (playbackActions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+        np["canFastForward"] = (playbackActions and PlaybackState.ACTION_FAST_FORWARD) != 0L
+        np["canRewind"] = (playbackActions and PlaybackState.ACTION_REWIND) != 0L
         np["canSeek"] = (playbackActions and PlaybackState.ACTION_SEEK_TO) != 0L
+        val playbackSpeed = state?.playbackSpeed ?: 0.0f
+        np["rate"] = if (playbackSpeed > 0.0f) playbackSpeed else 1.0f
         np["volume"] = currentVol
         np["albumArtUrl"] = currentArtUrl
 
@@ -219,9 +223,29 @@ internal class MprisReceiverPlayer(
         return (state.actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
     }
 
+    fun canFastForward(): Boolean {
+        val state = controller.playbackState ?: return false
+        return (state.actions and PlaybackState.ACTION_FAST_FORWARD) != 0L
+    }
+
+    fun canRewind(): Boolean {
+        val state = controller.playbackState ?: return false
+        return (state.actions and PlaybackState.ACTION_REWIND) != 0L
+    }
+
     fun canSeek(): Boolean {
         val state = controller.playbackState ?: return false
         return (state.actions and PlaybackState.ACTION_SEEK_TO) != 0L
+    }
+
+    fun playbackRate(): Float {
+        val state = controller.playbackState ?: return 1.0f
+        val speed = state.playbackSpeed
+        return if (speed > 0.0f) {
+            speed
+        } else {
+            1.0f
+        }
     }
 
     fun playPause() {
@@ -263,6 +287,14 @@ internal class MprisReceiverPlayer(
 
     fun next() {
         controller.transportControls.skipToNext()
+    }
+
+    fun fastForward() {
+        controller.transportControls.fastForward()
+    }
+
+    fun rewind() {
+        controller.transportControls.rewind()
     }
 
     fun play() {

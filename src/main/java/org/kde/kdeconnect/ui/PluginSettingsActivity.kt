@@ -26,9 +26,11 @@ class PluginSettingsActivity : BaseActivity<ActivityPluginSettingsBinding>(), Pl
         settingsDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID)
             ?: throw RuntimeException("You must start DeviceSettingActivity using an intent that has a $EXTRA_DEVICE_ID extra")
 
-        // Don't restore a specific plugin settings fragment if the device is no longer connected
-        val deviceReachable = KdeConnect.getInstance().getDevice(settingsDeviceId)?.isReachable == true
-        super.onCreate(if (deviceReachable) savedInstanceState else null)
+        // Don't restore a specific plugin settings fragment if the plugin is no longer available
+        val openPluginKey = savedInstanceState?.getString(STATE_OPEN_PLUGIN_KEY)
+        val canRestore = openPluginKey == null ||
+            KdeConnect.getInstance().getDevice(settingsDeviceId)?.getPluginIncludingWithoutPermissions(openPluginKey) != null
+        super.onCreate(if (canRestore) savedInstanceState else null)
 
         setSupportActionBar(binding.toolbarLayout.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
@@ -53,6 +55,14 @@ class PluginSettingsActivity : BaseActivity<ActivityPluginSettingsBinding>(), Pl
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val fragment = supportFragmentManager.findFragmentById(R.id.fragmentPlaceHolder)
+        if (fragment is PluginSettingsFragment) {
+            outState.putString(STATE_OPEN_PLUGIN_KEY, fragment.pluginKey)
+        }
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == android.R.id.home) {
             val fm = supportFragmentManager
@@ -67,7 +77,7 @@ class PluginSettingsActivity : BaseActivity<ActivityPluginSettingsBinding>(), Pl
     }
 
     override fun onStartPluginSettingsFragment(plugin: Plugin) {
-        setTitle(getString(R.string.plugin_settings_with_name, plugin.displayName))
+        title = getString(R.string.plugin_settings_with_name, plugin.displayName)
 
         val fragment = plugin.getSettingsFragment(this)
 
@@ -96,6 +106,7 @@ class PluginSettingsActivity : BaseActivity<ActivityPluginSettingsBinding>(), Pl
     companion object {
         const val EXTRA_DEVICE_ID: String = "deviceId"
         const val EXTRA_PLUGIN_KEY: String = "pluginKey"
+        private const val STATE_OPEN_PLUGIN_KEY = "openPluginKey"
 
         fun createIntent(context: Context, deviceId: String, pluginKey: String? = null): Intent =
             Intent(context, PluginSettingsActivity::class.java).apply {

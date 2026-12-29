@@ -6,6 +6,7 @@
 package org.kde.kdeconnect.plugins.mpris
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -272,7 +273,7 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
 
         // Create all actions (previous/play/pause/next)
         val iPlay = Intent(context, MprisMediaNotificationReceiver::class.java).apply {
-            setAction(MprisMediaNotificationReceiver.ACTION_PLAY)
+            action = MprisMediaNotificationReceiver.ACTION_PLAY
             putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
             putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
         }
@@ -287,7 +288,7 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
         )
 
         val iPause = Intent(context, MprisMediaNotificationReceiver::class.java).apply {
-            setAction(MprisMediaNotificationReceiver.ACTION_PAUSE)
+            action = MprisMediaNotificationReceiver.ACTION_PAUSE
             putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
             putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
         }
@@ -302,7 +303,7 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
         )
 
         val iPrevious = Intent(context, MprisMediaNotificationReceiver::class.java).apply {
-            setAction(MprisMediaNotificationReceiver.ACTION_PREVIOUS)
+            action = MprisMediaNotificationReceiver.ACTION_PREVIOUS
             putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
             putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
         }
@@ -317,7 +318,7 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
         )
 
         val iNext = Intent(context, MprisMediaNotificationReceiver::class.java).apply {
-            setAction(MprisMediaNotificationReceiver.ACTION_NEXT)
+            action = MprisMediaNotificationReceiver.ACTION_NEXT
             putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
             putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
         }
@@ -368,10 +369,11 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
         }
 
         if (!player.isPlaying) {
-            val iCloseNotification = Intent(context, MprisMediaNotificationReceiver::class.java)
-            iCloseNotification.setAction(MprisMediaNotificationReceiver.ACTION_CLOSE_NOTIFICATION)
-            iCloseNotification.putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
-            iCloseNotification.putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
+            val iCloseNotification = Intent(context, MprisMediaNotificationReceiver::class.java).apply {
+                action = MprisMediaNotificationReceiver.ACTION_CLOSE_NOTIFICATION
+                putExtra(MprisMediaNotificationReceiver.EXTRA_DEVICE_ID, deviceId)
+                putExtra(MprisMediaNotificationReceiver.EXTRA_MPRIS_PLAYER, player.playerName)
+            }
             val piCloseNotification = PendingIntent.getBroadcast(
                 context,
                 0,
@@ -432,7 +434,10 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
                 setCallback(mediaSessionCallback, Handler(context.mainLooper))
             }
             configureRemotePlayback(mediaSession)
-            mediaSession.setMetadata(metadata.build())
+            // HyperOS 2 pauses our session when another app starts playing, unless it has no metadata. The system
+            // media controls will use the title, text and icon of the notification instead, but won't have a seek bar.
+            // TODO: Remove when Xiaomi fixes it. See https://bugs.kde.org/530731
+            mediaSession.setMetadata(if (isHyperOs) MediaMetadataCompat.Builder().build() else metadata.build())
             mediaSession.setPlaybackState(playbackState.build())
             mediaStyle.setMediaSession(mediaSession.sessionToken)
             notification.setStyle(mediaStyle)
@@ -522,6 +527,14 @@ class MprisMediaSession : OnSharedPreferenceChangeListener, NotificationReceiver
         private const val MPRIS_MEDIA_SESSION_TAG = "org.kde.kdeconnect_tp.media_session"
 
         private const val SPOTIFY_PACKAGE_NAME = "com.spotify.music"
+
+        @delegate:SuppressLint("PrivateApi")
+        private val isHyperOs: Boolean by lazy {
+            runCatching {
+                val getProperty = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                (getProperty.invoke(null, "ro.mi.os.version.name") as String).startsWith("OS")
+            }.getOrDefault(false)
+        }
 
         val instance: MprisMediaSession by lazy { MprisMediaSession() }
 

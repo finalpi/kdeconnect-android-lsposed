@@ -44,7 +44,7 @@ Android 17/API 37 构建与单元测试不等于 Android 17 真机兼容性认�
 
 ## 构建
 
-使用 JDK 21、Android SDK 37 和仓库自带的 Gradle wrapper：
+使用 JDK 25、Android SDK 37 和仓库自带的 Gradle wrapper：
 
 ```sh
 ./gradlew assembleDebug testDebugUnitTest --tests 'org.kde.kdeconnect.plugins.clipboard.*'

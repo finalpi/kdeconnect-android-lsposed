@@ -8,6 +8,7 @@ package org.kde.kdeconnect.backends.bluetooth
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
@@ -31,12 +32,11 @@ import org.kde.kdeconnect.extensions.getParcelableExtraCompat
 import org.kde.kdeconnect.helpers.DeviceHelper
 import org.kde.kdeconnect.helpers.ThreadHelper
 import org.kde.kdeconnect.helpers.TrustedDevices
+import org.kde.kdeconnect.helpers.readLineBounded
 import org.kde.kdeconnect.helpers.security.SslHelper
 import org.kde.kdeconnect.ui.SettingsFragment
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.Reader
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.UUID
@@ -50,8 +50,8 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
     private var clientRunnable: ClientRunnable? = null
 
     @Throws(CertificateException::class)
-    private fun addLink(identityPacket: NetworkPacket, link: BluetoothLink) {
-        val deviceId = identityPacket.getString("deviceId")
+    private fun addLink(link: BluetoothLink) {
+        val deviceId = link.deviceId
         Log.i("BluetoothLinkProvider", "addLink to $deviceId")
         val oldLink = visibleDevices[deviceId]
         if (oldLink == link) {
@@ -61,7 +61,6 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
         synchronized(visibleDevices) { visibleDevices.put(deviceId, link) }
         onConnectionReceived(link)
         link.startListening()
-        link.packetReceived(identityPacket)
         if (oldLink != null) {
             Log.i("BluetoothLinkProvider", "Removing old connection to same device")
             oldLink.disconnect()
@@ -124,7 +123,7 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
     fun disconnectedLink(link: BluetoothLink, remoteAddress: BluetoothDevice?) {
         Log.i("BluetoothLinkProvider", "disconnectedLink called")
         synchronized(sockets) { sockets.remove(remoteAddress) }
-        synchronized(visibleDevices) { visibleDevices.remove(link.deviceId) }
+        synchronized(visibleDevices) { visibleDevices.remove(link.deviceId, link) } // Do not let an old link remove its replacement
         onConnectionLost(link)
     }
 
@@ -149,15 +148,19 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
     }
 
     private inner class ServerRunnable : Runnable {
+        @Volatile
         private var continueProcessing = true
         private var serverSocket: BluetoothServerSocket? = null
+
+        // Synchronized with the socket being stored in run()
+        @Synchronized
         fun stopProcessing() {
             continueProcessing = false
             serverSocket?.closeSafe()
         }
 
         override fun run() {
-            serverSocket = try {
+            val socket = try {
                 bluetoothAdapter!!.listenUsingRfcommWithServiceRecord("KDE Connect", SERVICE_UUID)
             } catch (e: IOException) {
                 Log.e("KDEConnect", "Exception", e)
@@ -171,13 +174,26 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
 
                 return
             }
+            synchronized(this) {
+                if (!continueProcessing) {
+                    socket.closeSafe()
+                    return
+                }
+                serverSocket = socket
+            }
             try {
                 while (continueProcessing) {
-                    val socket = serverSocket!!.accept()
-                    connect(socket)
+                    val clientSocket = socket.accept()
+                    try {
+                        connect(clientSocket)
+                    } catch (e: Exception) {
+                        // connect() already logged and cleaned up, keep accepting other peers.
+                    }
                 }
             } catch (e: Exception) {
                 Log.d("BTLinkProvider/Server", "Bluetooth Server error", e)
+            } finally {
+                socket.closeSafe()
             }
         }
 
@@ -220,14 +236,7 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                 Log.i("BTLinkProvider/Server", "Sent identity packet")
 
                 // Listen for the response
-                val sb = StringBuilder()
-                val reader: Reader = InputStreamReader(inputStream, UTF_8)
-                var charsRead = 0
-                val buf = CharArray(512)
-                while (sb.lastIndexOf("\n") == -1 && reader.read(buf).also { charsRead = it } != -1) {
-                    sb.append(buf, 0, charsRead)
-                }
-                val response = sb.toString().substringBefore('\n') // the last chunk may contain the start of the next packet
+                val response = readLineBounded(inputStream, MAX_IDENTITY_PACKET_SIZE)
                 val identityPacket = NetworkPacket.unserialize(response)
                 if (!DeviceInfo.isValidIdentityPacket(identityPacket)) {
                     Log.w("BTLinkProvider/Server", "Invalid identity packet received.")
@@ -251,7 +260,7 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                         inputStream, outputStream, socket.remoteDevice,
                         deviceInfo, this@BluetoothLinkProvider)
                 Log.i("BTLinkProvider/Server", "About to addLink")
-                addLink(identityPacket, link)
+                addLink(link)
                 Log.i("BTLinkProvider/Server", "Link Added")
             } catch (e: Exception) {
                 Log.i("BTLinkProvider/Server", "Exception thrown, removing socket", e)
@@ -316,6 +325,10 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                 if (sockets.containsKey(device)) {
                     continue
                 }
+                if (!canRunKdeConnect(device)) {
+                    Log.i("ClientRunnable", "Skipping device that can't run KDE Connect: $device")
+                    continue
+                }
                 Log.i("ClientRunnable", "Calling fetchUuidsWithSdp for device: $device")
                 device.fetchUuidsWithSdp()
                 val deviceUuids = device.uuids
@@ -324,6 +337,28 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                         Log.i("ClientRunnable", "device $device uuid: $thisUuid")
                     }
                 }
+            }
+        }
+
+        /**
+         * SDP has to page the remote device, so every bonded device that is out of range
+         * keeps the radio busy until the page timeout (~5 s). Skip devices that can't run
+         * KDE Connect: LE-only devices (no RFCOMM) and car kits, headsets, speakers, mice,
+         * watches, etc.
+         */
+        @SuppressLint("MissingPermission")
+        private fun canRunKdeConnect(device: BluetoothDevice): Boolean {
+            if (device.type == BluetoothDevice.DEVICE_TYPE_LE) {
+                return false
+            }
+            return when (device.bluetoothClass?.majorDeviceClass) {
+                BluetoothClass.Device.Major.AUDIO_VIDEO,
+                BluetoothClass.Device.Major.PERIPHERAL,
+                BluetoothClass.Device.Major.IMAGING,
+                BluetoothClass.Device.Major.WEARABLE,
+                BluetoothClass.Device.Major.TOY,
+                BluetoothClass.Device.Major.HEALTH -> false
+                else -> true
             }
         }
 
@@ -406,14 +441,8 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                 connection = ConnectionMultiplexer(socket)
                 val outputStream = connection.defaultOutputStream
                 val inputStream = connection.defaultInputStream
-                Log.i("BTLinkProvider/Client","Device: ${device.address} Before inputStream.read()")
-                var character = 0
-                val sb = StringBuilder()
-                while (sb.lastIndexOf("\n") == -1 && inputStream.read().also { character = it } != -1) {
-                    sb.append(character.toChar())
-                }
-                Log.i("BTLinkProvider/Client", "Device: ${device.address} Before sb.toString()")
-                val message = sb.toString()
+                Log.i("BTLinkProvider/Client","Device: ${device.address} Before reading the identity packet")
+                val message = readLineBounded(inputStream, MAX_IDENTITY_PACKET_SIZE)
                 Log.i("BTLinkProvider/Client", "Device: ${device.address} Before unserialize (message: '$message')")
                 val identityPacket = NetworkPacket.unserialize(message)
                 Log.i("BTLinkProvider/Client", "Device: ${device.address} After unserialize")
@@ -461,7 +490,7 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
                 link.sendPacket(np2, object : Device.SendPacketStatusCallback() {
                     override fun onSuccess() {
                         try {
-                            addLink(identityPacket, link)
+                            addLink(link)
                         } catch (e: CertificateException) {
                             e.printStackTrace()
                         }
@@ -477,6 +506,7 @@ class BluetoothLinkProvider(private val context: Context) : BaseLinkProvider() {
     }
 
     companion object {
+        private const val MAX_IDENTITY_PACKET_SIZE = 512 * 1024
         private val SERVICE_UUID = UUID.fromString("185f3df4-3268-4e3f-9fca-d4d5059915bd")
         private val BYTE_REVERSED_SERVICE_UUID = UUID(java.lang.Long.reverseBytes(SERVICE_UUID.leastSignificantBits), java.lang.Long.reverseBytes(SERVICE_UUID.mostSignificantBits))
     }

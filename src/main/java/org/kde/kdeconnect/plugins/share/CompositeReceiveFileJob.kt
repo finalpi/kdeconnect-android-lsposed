@@ -20,6 +20,7 @@ import org.kde.kdeconnect.Device
 import org.kde.kdeconnect.NetworkPacket
 import org.kde.kdeconnect.helpers.FilesHelper
 import org.kde.kdeconnect.helpers.MediaStoreHelper
+import org.kde.kdeconnect_tp.BuildConfig
 import org.kde.kdeconnect_tp.R
 import java.io.BufferedOutputStream
 import java.io.File
@@ -161,7 +162,7 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
                             val lastModified = packet.getLong("lastModified")
                             Files.setLastModifiedTime(Paths.get(fileDocument.uri.path!!), FileTime.fromMillis(lastModified))
                         } catch (e: Exception) {
-                            Log.e("SharePlugin", "Can't set date on file")
+                            Log.e(TAG, "Can't set date on file")
                             e.printStackTrace()
                         }
                     }
@@ -223,10 +224,10 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
         } catch (e: Exception) {
             isRunning = false
             if (isCancelled) {
-                Log.d("SharePlugin", "Cancelled receiving file $currentFileName", e)
+                Log.d(TAG, "Cancelled receiving file $currentFileName", e)
                 receiveNotification.cancel()
             } else {
-                Log.e("SharePlugin", "Error receiving file $currentFileName", e)
+                Log.e(TAG, "Error receiving file $currentFileName", e)
                 synchronized(lock) {
                     val failedFiles = totalNumFiles - numFilesReceived
                     receiveNotification.setFailed(device.context.resources.getQuantityString(R.plurals.received_files_fail_title, failedFiles, device.name, failedFiles, totalNumFiles))
@@ -350,34 +351,30 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
 
     private fun publishFile(fileDocument: DocumentFile, size: Long) {
         if (!ShareSettingsFragment.isCustomDestinationEnabled(device.context)) {
-            Log.i("SharePlugin", "Adding to downloads")
+            Log.i(TAG, "Adding to downloads")
             try {
                 val manager = device.context.getSystemService<DownloadManager>()
                 manager?.addCompletedDownload(fileDocument.uri.lastPathSegment, device.name, true, fileDocument.type, fileDocument.uri.path, size, false)
             } catch (e: Exception) {
                 // DownloadManager.addCompletedDownload is deprecated starting in Android 10 and throws
                 // on modern Android versions (or scoped storage environments) when given raw file paths.
-                Log.w("SharePlugin", "Failed to add completed download to DownloadManager", e)
+                Log.w(TAG, "Failed to add completed download to DownloadManager", e)
             }
         }
 
         // Index the file in the MediaStore so system scanners (gallery, downloads, file managers) detect it immediately
-        Log.i("SharePlugin", "Indexing file in MediaStore")
+        Log.i(TAG, "Indexing file in MediaStore")
         MediaStoreHelper.indexFile(device.context, fileDocument.uri)
     }
 
     private fun openFile(fileDocument: DocumentFile) {
         val mimeType = FilesHelper.getMimeTypeFromFile(fileDocument.name)
+        // Nougat and later require "content://" uris instead of "file://" uris
+        val file = File(fileDocument.uri.path ?: "")
+        val contentUri = FileProvider.getUriForFile(device.context, BuildConfig.APPLICATION_ID + ".fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            // Nougat and later require "content://" uris instead of "file://" uris
-            val file = File(fileDocument.uri.path ?: "")
-            val contentUri = FileProvider.getUriForFile(device.context, "org.kde.kdeconnect_tp.fileprovider", file)
-            intent.setDataAndType(contentUri, mimeType)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        } else {
-            intent.setDataAndType(fileDocument.uri, mimeType)
-        }
+        intent.setDataAndType(contentUri, mimeType)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 
         // Open files for KDE Itinerary explicitly because Android's activity resolution sucks
         if (fileDocument.name?.endsWith(".itinerary") == true) {
@@ -388,6 +385,7 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
     }
 
     companion object {
+        private const val TAG = "ReceiveFileJob"
         // How long to wait for the next file of the batch before failing the batch
         private const val NEXT_PACKET_TIMEOUT_MILLIS: Long = 1000
         private const val WRITE_BUFFER_SIZE = 1024 * 1024

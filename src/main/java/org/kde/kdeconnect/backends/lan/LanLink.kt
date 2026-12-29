@@ -23,11 +23,11 @@ import org.kde.kdeconnect.backends.lan.LanLinkProvider.Companion.openServerSocke
 import org.kde.kdeconnect.extensions.closeSafe
 import org.kde.kdeconnect.helpers.LineTooLongException
 import org.kde.kdeconnect.helpers.ThreadHelper
+import org.kde.kdeconnect.helpers.TrustedDevices
 import org.kde.kdeconnect.helpers.readLineBounded
 import org.kde.kdeconnect.helpers.security.SslHelper.convertToSslSocket
 import java.io.BufferedInputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -45,6 +45,8 @@ class LanLink(
 ) : BaseLink(context, linkProvider) {
 
     override val name = "LanLink"
+
+    private val writeLock = Any()
 
     override fun disconnect() {
         Log.i(TAG, "Disconnect socket: ${socket.hashCode()}")
@@ -70,9 +72,14 @@ class LanLink(
             try {
                 val stream = BufferedInputStream(currentSocket.inputStream)
                 while (true) {
+                    val isTrusted = TrustedDevices.isTrustedDevice(context, deviceId)
+                    val maxSize = if (isTrusted) MAX_PACKET_SIZE else MAX_UNPAIRED_PACKET_SIZE
                     val packet: String = try {
-                        readLineBounded(stream, MAX_PACKET_SIZE)
-                    } catch (_: LineTooLongException) {
+                        readLineBounded(stream, maxSize)
+                    } catch (e: LineTooLongException) {
+                        if (!isTrusted) {
+                            throw e
+                        }
                         continue
                     } catch (_: SocketTimeoutException) {
                         continue
@@ -120,9 +127,10 @@ class LanLink(
 
             // Send body of the network packet
             try {
-                val writer: OutputStream = socket.outputStream
-                writer.write(np.serialize().toByteArray(Charsets.UTF_8))
-                writer.flush()
+                // Lock so packets sent from different threads don't interleave
+                synchronized(writeLock) {
+                    np.serializeTo(socket.outputStream)
+                }
             } catch (e: Exception) {
                 disconnect() // main socket is broken, disconnect
                 server?.closeSafe()
@@ -179,9 +187,10 @@ class LanLink(
                 ?: throw IOException("Payload for packet ${np.type} has no InputStream")
 
             // Wait a maximum of 10 seconds for the other end to establish a connection with our socket, close it afterwards
-            server.setSoTimeout(10 * 1000)
+            server.soTimeout = 10 * 1000
 
             payloadSocket = server.accept()
+            LanLinkProvider.enableKeepAlive(payloadSocket)
 
             // Convert to SSL if needed
             payloadSocket = convertToSslSocket(context, payloadSocket, deviceId,
@@ -234,8 +243,9 @@ class LanLink(
             var payloadSocket = Socket()
             try {
                 val tcpPort = np.payloadTransferInfo.getValue("port").jsonPrimitive.int
-                val deviceAddress = socket.getRemoteSocketAddress() as InetSocketAddress
-                payloadSocket.connect(InetSocketAddress(deviceAddress.address, tcpPort))
+                val deviceAddress = socket.remoteSocketAddress as InetSocketAddress
+                payloadSocket.connect(InetSocketAddress(deviceAddress.address, tcpPort), 10 * 1000)
+                LanLinkProvider.enableKeepAlive(payloadSocket)
                 payloadSocket = convertToSslSocket(context, payloadSocket, deviceId,
                     isDeviceTrusted = true,
                     clientMode = true
@@ -253,6 +263,7 @@ class LanLink(
     companion object {
         private const val TAG = "LanLink"
         private const val MAX_PACKET_SIZE: Int = 32 * 1024 * 1024
+        private const val MAX_UNPAIRED_PACKET_SIZE: Int = 64 * 1024
         private const val PAYLOAD_BUFFER_SIZE: Int = 256 * 1024
     }
 }

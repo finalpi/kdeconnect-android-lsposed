@@ -5,6 +5,7 @@ import com.android.build.api.instrumentation.InstrumentationParameters
 import com.android.build.api.instrumentation.InstrumentationScope
 import com.github.jk1.license.render.ReportRenderer
 import com.github.jk1.license.render.TextReportRenderer
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
@@ -47,10 +48,10 @@ android {
     compileSdk = 37
     defaultConfig {
         applicationId = "org.kde.kdeconnect_tp.lsposed"
-        minSdk = 34
+        minSdk = 34 // https://apilevels.com/
         targetSdk = 37
-        versionCode = 1370206
-        versionName = "1.37.2-lsposed.6"
+        versionCode = 1370801
+        versionName = "1.37.8-lsposed.1"
         buildConfigField("String", "LSPOSED_SIGNER_SHA256", "\"\"")
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
@@ -375,8 +376,11 @@ tasks.named("preBuild") {
     dependsOn("generateLicenseReport")
 }
 
-// Robolectric's Android 16 shared-memory shadow needs this JDK 21 internal API.
+// Robolectric's Android 16 shared-memory shadow needs this JDK internal API.
 // This applies only to the host test JVM, never to the APK or Android's permissions.
 tasks.withType<Test>().configureEach {
     jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+    testLogging {
+        exceptionFormat = TestExceptionFormat.FULL
+    }
 }
